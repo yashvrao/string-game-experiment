@@ -1,0 +1,25 @@
+# Local configuration and credentials
+.env
+.env.*
+.envrc
+.pypirc
+.streamlit/secrets.toml
+
+# Generated experiment output
+/runs/
+*.log
+
+# Python environments and caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+
+# Editor and OS metadata
+.vscode/
+.idea/
+.DS_Store

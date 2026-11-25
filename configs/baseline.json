@@ -1,0 +1,22 @@
+{
+  "base": {
+    "total": 12,
+    "length": 12,
+    "window": 3,
+    "rounds": 10
+  },
+  "grid": {
+    "liars": [
+      0,
+      1
+    ],
+    "topology": [
+      "ring"
+    ],
+    "power": [
+      "none"
+    ]
+  },
+  "episodes": 5,
+  "seed": 100
+}

@@ -1,0 +1,1 @@
+"""Hidden-string reconstruction game."""
