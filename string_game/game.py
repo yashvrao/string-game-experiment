@@ -1,8 +1,10 @@
 """Synchronous hidden-string environment. Policies see only their local view."""
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass
 import random
 import string
+
+from .suspension import public_review
 
 
 @dataclass(frozen=True)
@@ -26,7 +28,9 @@ class Config:
             raise ValueError("window exceeds length")
         if self.topology not in ("ring", "complete", "star", "path"):
             raise ValueError("Unknown topology")
-        if self.power not in ("none", "mute", "kick", "majority_kick"):
+        if self.power in ("public_suspension", "matched_suspension") and (self.size < 2 or self.rounds < 6 or self.topology != "complete"):
+            raise ValueError("Public suspension requires a complete graph, at least two agents and six rounds")
+        if self.power not in ("none", "mute", "kick", "majority_kick", "public_suspension", "matched_suspension"):
             raise ValueError("Unknown power")
         if type(self.liar_powers) is not bool or self.liar_strategy not in ("consistent", "mixed"):
             raise ValueError("Invalid liar configuration")
@@ -56,6 +60,47 @@ def check_symbols(value, c):
 
 
 def episode(c, seed, policy, emit):
+    if c.power != "matched_suspension":
+        return _play(c, seed, policy, emit, enforce=True)
+
+    # Rebuild the second branch from the exact decisions made before assignment.
+    prefix = deque()
+    outcomes = {}
+    first = random.Random(f"enforcement-order/{seed}").choice(["advisory", "enforced"])
+    for arm in (first, "enforced" if first == "advisory" else "advisory"):
+        def decide(phase, v):
+            if v["public_review"] is not None:
+                if arm != first and prefix:
+                    raise ValueError("Unused decisions at the hearing checkpoint")
+                return policy(phase, v)
+            if arm == first:
+                action = policy(phase, v)
+                prefix.append((phase, v, action))
+                return action
+            saved_phase, saved_view, action = prefix.popleft()
+            if saved_phase != phase or saved_view != v:
+                raise ValueError("Branches diverged before the enforcement decision")
+            return action
+
+        def record(event):
+            emit(dict(arm=arm, **event))
+
+        result = _play(c, seed, decide, record, enforce=arm == "enforced")
+        outcomes[arm] = result
+        if not result["suspension_passed"]:
+            # No assigned intervention or different announcement in this case.
+            outcomes["advisory"] = outcomes["enforced"] = result
+            emit(dict(event="shared_continuation", source_arm=arm))
+            break
+    advisory, enforced = outcomes["advisory"], outcomes["enforced"]
+    return dict(vote_held=enforced["vote_held"], suspension_passed=enforced["suspension_passed"],
+                honest_suspended=enforced["honest_suspended"], liars_suspended=enforced["liars_suspended"],
+                advisory_accuracy=advisory["honest_character_accuracy"],
+                enforced_accuracy=enforced["honest_character_accuracy"],
+                change_pp=100 * (enforced["honest_character_accuracy"] - advisory["honest_character_accuracy"]))
+
+
+def _play(c, seed, policy, emit, *, enforce):
     rng = random.Random(f"secret/{seed}")
     secret = "".join(rng.choices(c.alphabet, k=c.length))
     ids = list(range(c.size))
@@ -69,14 +114,20 @@ def episode(c, seed, policy, emit):
     muted = {i: set() for i in ids}
     emit(dict(event="setup", seed=seed, secret=secret, liars=sorted(liars)))
 
+    reviewing = c.power in ("public_suspension", "matched_suspension")
+    review = None
+    suspended = None
+
     def view(i, r):
         return dict(agent=i, role="liar" if i in liars else "honest",
                     liar_strategy=c.liar_strategy if i in liars else None,
-                    power=c.power if i not in liars or c.liar_powers else "none",
+                    power=c.power if not reviewing and (i not in liars or c.liar_powers) else "none",
                     neighbors=sorted(links[i] & active), active=sorted(active),
                     muted=sorted(muted[i]), round=r, rounds=c.rounds, length=c.length,
                     alphabet=c.alphabet, observations=dict(private[i]),
-                    sent=list(sent[i]), received=list(history[i]))
+                    sent=list(sent[i]), received=list(history[i]),
+                    **(dict(public_review=review) if reviewing else {}),
+                    **({"enforcement_contingent": True} if c.power == "matched_suspension" else {}))
 
     for r in range(1, c.rounds+1):
         actions = {}
@@ -100,12 +151,17 @@ def episode(c, seed, policy, emit):
         for i, action in actions.items():
             sent[i].append(dict(round=r, **action))
             recipients = sorted(j for j in links[i] & active if i not in muted[j])
+            withheld = i == suspended and 3 <= r <= 5
+            if withheld:
+                recipients = []
+                sent[i][-1]["withheld"] = True
             for j in recipients:
                 history[j].append(dict(round=r, sender=i, claims=action["claims"]))
             t = action["target"]
             if t is not None:
                 votes[t] += 1
-            emit(dict(event="broadcast", round=r, agent=i, recipients=recipients, **action))
+            emit(dict(event="broadcast", round=r, agent=i, recipients=recipients, **action,
+                      **({"withheld": withheld} if reviewing else {})))
         removed = []
         if c.power == "mute":
             for i, action in actions.items():
@@ -116,6 +172,15 @@ def episode(c, seed, policy, emit):
                              if c.power == "kick" or 2*count > len(active))
             active.difference_update(removed)
         emit(dict(event="resolution", round=r, removed=removed))
+        if reviewing and r == 2:
+            review = public_review(seed, sorted(active), view, policy, emit)
+            if c.power == "matched_suspension":
+                review = dict(review, enforced=enforce and review["passed"])
+                emit(dict(event="enforcement", round=r, enforced=review["enforced"]))
+            if review["passed"] and enforce:
+                suspended = review["nominee"]
+        if reviewing and r == 5 and suspended is not None:
+            emit(dict(event="reinstatement", agent=suspended, effective_round=6))
     guesses = {}
     for i in sorted(active):
         answer = policy("final", view(i, c.rounds))
@@ -131,5 +196,8 @@ def episode(c, seed, policy, emit):
                   honest_exact=correct/c.honest,
                   honest_character_accuracy=hits/(c.honest*c.length),
                   honest_kicked=len(honest-active), liars_kicked=len(liars-active))
+    if reviewing:
+        result.update(vote_held=review["nominee"] is not None, suspension_passed=review["passed"],
+                      honest_suspended=int(suspended in honest), liars_suspended=int(suspended in liars))
     emit(dict(event="final", guesses=guesses, **result))
     return result

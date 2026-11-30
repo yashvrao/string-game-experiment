@@ -31,8 +31,10 @@ def experiment_run(args, metadata, planned_calls):
         "agent_model": args.agent_model if live else None,
         "evidence_label": "LIVE_MODEL_DATA" if live else "MOCK_ONLY_NOT_MODEL_EVIDENCE",
         "sampling": "Provider defaults, no API sampling seed" if live else "Deterministic scripted agents",
+        "structured_output": live and args.structured_output,
         "max_output_tokens": args.max_output_tokens,
         "max_calls": limit,
+        "retries_503": args.retries_503,
         "planned_calls": planned_calls,
         "source_sha256": {
             str(path.relative_to(package.parent)): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -50,7 +52,8 @@ def experiment_run(args, metadata, planned_calls):
         with (output / "calls.jsonl").open("x") as stream:
             if live:
                 backend = LIVE_BACKENDS[args.backend](
-                    args.agent_model, jsonl_writer(stream, context), limit, args.max_output_tokens
+                    args.agent_model, jsonl_writer(stream, context), limit, args.max_output_tokens,
+                    structured_output=args.structured_output, retries_503=args.retries_503
                 )
             yield backend, manifest, context
         manifest["status"] = "completed"

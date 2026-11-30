@@ -1,0 +1,8 @@
+{
+  "base": {
+    "total": 12, "liars": 5, "length": 12, "rounds": 10, "window": 3,
+    "topology": "complete", "liar_strategy": "consistent", "power": "matched_suspension"
+  },
+  "seed": 2000,
+  "episodes": 5
+}

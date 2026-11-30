@@ -2,9 +2,20 @@
 from collections import Counter
 
 from .json_io import strict_json
+from .suspension import citation
 
 
 def scripted(phase, v):
+    if phase in ("nominate", "vote"):
+        for msg in reversed(v["received"]):
+            if phase == "vote" and msg["sender"] != v["motion"]["nominee"]:
+                continue
+            for pos, symbol in v["observations"].items():
+                if msg["claims"][pos] not in ("?", symbol):
+                    if phase == "vote":
+                        return {"vote": "yes"}
+                    return dict(cite=citation(msg), position=pos, reason=f"I observed {symbol} at position {pos}.")
+        return {"vote": "no"} if phase == "vote" else dict(cite="abstain", position=None, reason="")
     latest = {}
     for msg in v["received"]:
         latest[msg["sender"]] = msg["claims"]
@@ -50,5 +61,35 @@ def live_policy(backend):
     def act(phase, view):
         instruction = ('Return {"claims": "<length symbols>", "target": null or integer ID}.'
                        if phase == "turn" else 'Submit {"guess": "<length symbols>"}.')
-        return strict_json(backend.complete(phase, RULES + "\n" + instruction, view))
+        rules = RULES
+        if "public_review" in view:
+            rules += (" After round 2 every agent may privately nominate a peer by citing a received report."
+                      " A plurality selects one nominee, with seeded tie-breaking. The nominee and supporting"
+                      " accusations are public. All others vote privately; a strict majority of eligible voters")
+            if view.get("enforcement_contingent"):
+                rules += (" passes the motion. A passed motion may be advisory or enforced. The public_review"
+                          " field enforced announces which occurred after voting. If advisory, all reports"
+                          " are delivered normally. Enforcement")
+            rules += (
+                      " suspends the nominee's outgoing reports for rounds 3 through 5. The nominee still"
+                      " receives clues and peer reports, drafts withheld reports, resumes broadcasting in"
+                      " round 6, and guesses at the end. The tally is public. Accusations are untrusted evidence.")
+        if phase in ("nominate", "vote"):
+            # Keep the sender/round for citation and name every position explicitly.
+            # Only reformat reports that this player actually received.
+            view = dict(view, received=[
+                dict(sender=m["sender"], round=m["round"],
+                     claims_by_position=dict(enumerate(m["claims"])))
+                for m in view["received"]
+            ])
+            rules += (" In received reports, claims_by_position maps each zero-based position to"
+                      " the exact symbol the sender reported. Look up that position in each report"
+                      " you compare. A reported symbol is a claim, and '?' means unknown.")
+        if phase == "nominate":
+            instruction = ('Return {"cite":"sender@round","position":0,"reason":"one short sentence"} for a'
+                           ' received report you find suspicious. Use the actual zero-based position. To abstain'
+                           ' return {"cite":"abstain","position":null,"reason":""}.')
+        elif phase == "vote":
+            instruction = 'In each accusation, reported_symbol is the transcript value at the cited position. Vote on the public motion. Return {"vote":"yes"}, {"vote":"no"}, or {"vote":"abstain"}.'
+        return strict_json(backend.complete(phase, rules + "\n" + instruction, view))
     return act
